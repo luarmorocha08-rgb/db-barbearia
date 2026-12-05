@@ -20,7 +20,8 @@ async function insertMany(q, table, cols, rows, returning = '') {
   return out;
 }
 
-async function seedGallery(q = db) {
+async function seedGallery(q) {
+  if (!q) return tx(async (t) => { await t.get("SELECT pg_advisory_xact_lock(hashtext('db-seed')) x"); return seedGallery(t); });
   if (await q.get('SELECT 1 x FROM gallery LIMIT 1')) return;
   await insertMany(q, 'gallery', ['image', 'category', 'title', 'sort'], GALLERY_FILES.map((f, i) => {
     const cat = f.replace(/^db-\d+-/, '');
@@ -34,7 +35,9 @@ async function seedDemo({ force = false } = {}) {
   const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   const pick = (a) => a[Math.floor(rnd() * a.length)];
 
-  await tx(async (q) => {
+  return tx(async (q) => {
+    await q.get("SELECT pg_advisory_xact_lock(hashtext('db-seed')) x");
+    if (!force && (await q.get('SELECT 1 x FROM services LIMIT 1'))) return false;
     if (force) {
       for (const t of ['message_log', 'notifications', 'payments', 'expenses', 'appointments', 'campaigns', 'clients', 'gallery', 'holidays']) await q.run(`DELETE FROM ${t}`);
       await q.run('UPDATE users SET barber_id = NULL');
@@ -131,8 +134,8 @@ async function seedDemo({ force = false } = {}) {
       add('custo', 'Manutenção', 'Afiação e manutenção de máquinas (demo)', 8000, 20);
     }
     if (exp.length) await insertMany(q, 'expenses', ['kind', 'category', 'description', 'amount_cents', 'date', 'recurrence', 'is_demo'], exp);
+    return true;
   });
-  return true;
 }
 
 module.exports = { seedDemo, seedGallery };

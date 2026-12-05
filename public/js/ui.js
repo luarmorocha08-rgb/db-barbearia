@@ -34,7 +34,10 @@ export async function api(url, { method = 'GET', body, form } = {}) {
   try { res = await fetch(url, opts); } catch { throw new Error('Sem conexão. Verifique sua internet.'); }
   const ct = res.headers.get('content-type') || '';
   const data = ct.includes('json') ? await res.json() : await res.text();
-  if (!res.ok) { const e = new Error(data?.error || 'Erro inesperado'); e.status = res.status; throw e; }
+  if (!res.ok) {
+    const msg = data?.error || (res.status === 504 ? 'O servidor demorou para responder. Tente novamente em instantes.' : `Erro inesperado (HTTP ${res.status})`);
+    const e = new Error(msg); e.status = res.status; throw e;
+  }
   return data;
 }
 

@@ -29,6 +29,21 @@ app.get('/api/cron/daily', async (req, res) => {
   res.json({ ok: true });
 });
 
+// Diagnóstico de implantação: mostra só o que está configurado (nunca valores)
+app.get('/api/health', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const t = Date.now();
+  const out = {
+    env: { DATABASE_URL: !!(process.env.DATABASE_URL || process.env.POSTGRES_URL), BLOB_READ_WRITE_TOKEN: !!process.env.BLOB_READ_WRITE_TOKEN,
+      ADMIN_EMAIL: !!process.env.ADMIN_EMAIL, ADMIN_PASSWORD: !!process.env.ADMIN_PASSWORD, CRON_SECRET: !!process.env.CRON_SECRET },
+    region: process.env.VERCEL_REGION || null,
+  };
+  try { await ensureReady(); out.database = 'ok'; }
+  catch (e) { out.database = 'erro'; out.error_code = e.code || (/DATABASE_URL/.test(e.message) ? 'SEM_DATABASE_URL' : /timeout/i.test(e.message) ? 'TIMEOUT' : 'DESCONHECIDO'); }
+  out.ms = Date.now() - t;
+  res.status(out.database === 'ok' ? 200 : 503).json(out);
+});
+
 app.use(express.json({ limit: '200kb' }));
 // Escritas na API: apenas JSON/multipart e mesma origem (bloqueia formulários de outros sites)
 app.use('/api', (req, res, next) => {

@@ -28,9 +28,14 @@ function driver() {
       const { Pool, types } = require('pg');
       types.setTypeParser(20, Number);   // int8
       types.setTypeParser(1700, Number); // numeric
-      const pool = new Pool({ connectionString: url, max: Number(process.env.PG_POOL_MAX) || 5, idleTimeoutMillis: 10_000 });
+      // Timeouts curtos: se o banco não responder, a API devolve um erro claro
+      // em vez de estourar o tempo da função na Vercel.
+      const pool = new Pool({ connectionString: url, max: Number(process.env.PG_POOL_MAX) || 5, idleTimeoutMillis: 10_000,
+        connectionTimeoutMillis: 10_000, query_timeout: 20_000 });
+      pool.on('error', (e) => console.error('pg pool:', e.message));
       return {
         query: (sql, params) => pool.query(sql, params),
+        exec: (sql) => pool.query(sql),
         async transaction(fn) {
           const client = await pool.connect();
           try {
@@ -53,6 +58,7 @@ function driver() {
     await pg.waitReady;
     return {
       query: (sql, params) => pg.query(sql, params),
+      exec: (sql) => pg.exec(sql),
       transaction: (fn) => pg.transaction((tx) => fn((sql, params) => tx.query(sql, params))),
     };
   })();
@@ -186,31 +192,39 @@ const DEFAULT_SETTINGS = {
   tpl_reactivation: 'Fala, [nome]! Faz um tempinho que você não aparece por aqui. Que tal renovar o visual? A Barbearia DB está te esperando!',
 };
 
-// Cria tabelas e configurações na primeira requisição (idempotente)
+// Cria tabelas e configurações na primeira requisição (idempotente).
+// Caminho rápido: uma única consulta quando o banco já está pronto.
+// Criação: um único envio ao banco (importante quando o Neon está longe da função).
+const SCHEMA_VERSION = '1';
+const lit = (v) => `'${String(v).replace(/'/g, "''")}'`;
+const STATE_SQL = `SELECT (SELECT value FROM settings WHERE key = 'schema_version') v,
+  EXISTS (SELECT 1 FROM users) has_users, EXISTS (SELECT 1 FROM services) has_services, EXISTS (SELECT 1 FROM gallery) has_gallery`;
+
 let readyPromise;
 function ensureReady() {
   if (!readyPromise) {
     readyPromise = (async () => {
-      // Lock consultivo: várias instâncias frias podem iniciar ao mesmo tempo
-      await tx(async (q) => {
-        await q.get("SELECT pg_advisory_xact_lock(hashtext('db-schema')) x");
-        for (const stmt of SCHEMA.split(';').map((s) => s.trim()).filter(Boolean)) await q.run(stmt);
-        for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) {
-          await q.run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING', [k, String(v)]);
-        }
-      });
+      const exists = (await db.get("SELECT to_regclass('public.settings') IS NOT NULL AS ok")).ok;
+      let st = exists ? await db.get(STATE_SQL) : null;
+      if (!st || st.v !== SCHEMA_VERSION) {
+        const settings = Object.entries({ ...DEFAULT_SETTINGS, schema_version: SCHEMA_VERSION }).map(([k, v]) => `(${lit(k)}, ${lit(v)})`).join(',');
+        await (await driver()).exec(`BEGIN;
+          SELECT pg_advisory_xact_lock(hashtext('db-schema'));
+          ${SCHEMA};
+          INSERT INTO settings (key, value) VALUES ${settings} ON CONFLICT (key) DO NOTHING;
+          UPDATE settings SET value = ${lit(SCHEMA_VERSION)} WHERE key = 'schema_version';
+          COMMIT;`);
+        st = await db.get(STATE_SQL);
+      }
       // Proprietário inicial via variáveis de ambiente
-      if (process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD && !(await db.get('SELECT 1 x FROM users LIMIT 1'))) {
+      if (!st.has_users && process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD) {
         const { hashPassword } = require('./lib/auth');
         await db.run("INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, 'owner') ON CONFLICT (email) DO NOTHING",
-          [process.env.ADMIN_NAME || 'Proprietário', process.env.ADMIN_EMAIL.toLowerCase(), hashPassword(process.env.ADMIN_PASSWORD)]);
+          [process.env.ADMIN_NAME || 'Proprietário', process.env.ADMIN_EMAIL.toLowerCase().trim(), hashPassword(process.env.ADMIN_PASSWORD)]);
       }
       // Dados demonstrativos opcionais (SEED_DEMO=1) quando o banco está vazio
-      if (process.env.SEED_DEMO === '1' && !(await db.get('SELECT 1 x FROM services LIMIT 1'))) {
-        await require('./seed').seedDemo();
-      } else if (!(await db.get('SELECT 1 x FROM gallery LIMIT 1'))) {
-        await require('./seed').seedGallery(db);
-      }
+      if (process.env.SEED_DEMO === '1' && !st.has_services) await require('./seed').seedDemo();
+      else if (!st.has_gallery) await require('./seed').seedGallery();
     })().catch((e) => { readyPromise = null; throw e; });
   }
   return readyPromise;
