@@ -1,0 +1,8 @@
+node_modules/
+data/
+uploads/
+public/fonts/
+public/vendor/
+.env
+.env*.local
+.vercel
