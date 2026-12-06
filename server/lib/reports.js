@@ -1,8 +1,6 @@
 // Métricas, relatórios e exportação (Excel/PDF).
 // Faturamento = soma dos PAGAMENTOS registrados. Agendamento não pago não entra.
 // Lucro líquido = Faturamento − Despesas − Custos operacionais.
-const ExcelJS = require('exceljs');
-const PDFDocument = require('pdfkit');
 const { db, getSettings } = require('../db');
 const U = require('./util');
 
@@ -85,6 +83,7 @@ async function exportXlsx(from, to, stream) {
   const s = await financeSummary(from, to);
   const settings = await getSettings();
   const pays = await rowsPay(from, to), exps = await rowsExp(from, to);
+  const ExcelJS = require('exceljs'); // carregado só na exportação
   const wb = new ExcelJS.Workbook();
   wb.creator = settings.shop_name;
   const money = '"R$" #,##0.00';
@@ -124,6 +123,7 @@ async function exportPdf(from, to, stream) {
   const s = await financeSummary(from, to);
   const settings = await getSettings();
   const pays = await rowsPay(from, to), exps = await rowsExp(from, to);
+  const PDFDocument = require('pdfkit'); // carregado só na exportação
   const doc = new PDFDocument({ size: 'A4', margin: 48 });
   doc.pipe(stream);
   doc.rect(0, 0, doc.page.width, 90).fill('#050505');
